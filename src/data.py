@@ -68,6 +68,12 @@ def parse_chart_obj(chart: dict):
     move energy, rotation energy, max rotation, rotation duration, move duration.
     """
     lines = chart["judgeLineList"]
+    # Note times are not milliseconds: the official format stores them in 1/32 of
+    # a beat, so one unit is 60/(bpm*32) seconds (a 140 BPM chart: 13.4 ms).
+    # Event start/endTime *are* milliseconds. Mixing the two made every chart look
+    # ~13x shorter than it is (996 notes "in 10.7 s").
+    bpm = max(float(l.get("bpm", 120.0)) for l in lines) if lines else 120.0
+    ms_per_unit = 60000.0 / (bpm * 32.0)
     rows = []
     n_events = 0
     ev_counts = [0] * len(EVENT_KEYS)
@@ -94,10 +100,10 @@ def parse_chart_obj(chart: dict):
             for n in line.get(key, []):
                 rows.append(
                     (
-                        float(n["time"]),
+                        float(n["time"]) * ms_per_unit,
                         float(n["type"]),
                         float(n.get("positionX", 0.0)),
-                        float(n.get("holdTime", 0.0)),
+                        float(n.get("holdTime", 0.0)) * ms_per_unit,
                         float(n.get("speed", 1.0)),
                         float(n.get("floorPosition", 0.0)),
                         float(li),
@@ -109,7 +115,6 @@ def parse_chart_obj(chart: dict):
     if notes.size == 0:
         notes = np.zeros((0, 8), dtype=np.float32)
     duration = float((notes[:, 0] + notes[:, 3]).max()) / 1000.0 if len(notes) else 0.0
-    bpm = max(float(l.get("bpm", 120.0)) for l in lines) if lines else 120.0
     meta = np.array(
         [bpm, len(lines), n_events, duration]
         + ev_counts

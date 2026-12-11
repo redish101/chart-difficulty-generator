@@ -4,9 +4,9 @@ import type { RawChart } from "./lib/chart";
 import { Predictor, type Prediction } from "./lib/model";
 
 const MODEL_LABELS: Record<string, string> = {
-  v2a: "Transformer · v2a",
-  seed42: "Transformer · seed42",
-  seed7: "Transformer · seed7",
+  fix42: "Transformer · d128 × 4（seed 42）",
+  fix2024: "Transformer · d96 × 3（seed 2024）",
+  fix7: "Transformer · d96 × 3（seed 7）",
   hgb41: "GBDT · 41 features",
   hgb81: "GBDT · 81 features",
 };

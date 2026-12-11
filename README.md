@@ -7,10 +7,10 @@
 
 | 指标（测试集 111 张谱，按歌曲划分） | 值 |
 |---|---|
-| MAE | **0.82 定数** |
-| RMSE | 1.07 |
-| R² | 0.945 |
-| Spearman（排序） | 0.976 |
+| MAE | **0.79 定数** |
+| RMSE | 1.04 |
+| R² | 0.947 |
+| Spearman（排序） | 0.977 |
 
 ## 快速开始
 
@@ -33,8 +33,8 @@ $PY src/predict.py --chart data/Phigros_Resource-chart/996.李化禹.0/IN.json
 产物：
 
 ```
-14.97   (真实定数 14.7)
-notes 996 · 10.7 s · 140 BPM · 93.5 nps · 3 windows
+14.86   (真实定数 14.7)
+notes 996 · 142.7 s · 140 BPM · 7.0 nps · 4 windows
 ```
 
 ### 网页界面
@@ -58,7 +58,7 @@ notes 996 · 10.7 s · 140 BPM · 93.5 nps · 3 windows
 浏览器里的模型由 `src/export_web.py` 从 `artifacts/model.pt` 导出到 `web/public/model/`
 （3 个 Transformer → ONNX，2 个 GBDT → 扁平二进制，外加 `meta.json`）。
 `src/check_web.py` 用 onnxruntime + Python 版树遍历复现同一条管线，逐谱对比误差在 0.01 定数量级
-（1062 张谱平均差 0.013、p95 0.062）。
+（1062 张谱平均差 0.006、p95 0.029）。
 
 ### 部署到 GitHub Pages
 
@@ -80,8 +80,13 @@ Vite 的 `base` 是 `./`，所以项目页 `https://<user>.github.io/<repo>/` �
 | 定数均值 | EZ 4.83 · HD 10.27 · IN 14.63 · AT 16.58 |
 | 每谱 note 数 | 中位 580，p90 1149，最大 2330 |
 
-**坑**：`difficulty.tsv` 里的歌名有些是 NFD 分解形式（`ルセ` + 组合浊点），目录名是 NFC 合成形式。
+**坑 1**：`difficulty.tsv` 里的歌名有些是 NFD 分解形式（`ルセ` + 组合浊点），目录名是 NFC 合成形式。
 直接比较字符串会静默丢掉 19 首歌，所以 `src/data.py` 用 `NFKD + 去组合字符 + 小写` 归一化后再配对。
+
+**坑 2**：谱面里 note 的 `time` / `holdTime` **不是毫秒**，单位是 **1/32 拍**（一拍 = 60/bpm 秒），
+而判定线事件的 `startTime` / `endTime` 才是毫秒。按毫秒读会把 996 个 note 的 142 秒谱面算成 10.7 秒，
+所有 `nps`、局部密度、时间间隔特征都会偏 10 倍以上。转换系数是 `60000/(bpm*32)` 毫秒，Python 与
+TypeScript 两端都做了这个换算（`data.parse_chart_obj`、`web/src/lib/chart.ts`）。
 
 ## 模型
 
@@ -127,13 +132,14 @@ Vite 的 `base` 是 `./`，所以项目页 `https://<user>.github.io/<repo>/` �
 # 一次性：解析谱面 -> cache/charts.npz（约 40 s）
 $PY -c "import sys;sys.path.insert(0,'src');import data;data.build_cache('data','cache/charts.npz')"
 
-# 训练（单轮约 10 分钟）
-$PY src/train.py --seed 42 --epochs 32 --patience 8 --batch 48 --d 128 --layers 4 --out outputs/v3
+# 训练（三个配置，串行，每个 6-10 分钟）
+$PY src/train.py --seed 42   --epochs 32 --patience 8 --batch 48 --d 128 --layers 4                    --out outputs/run42
+$PY src/train.py --seed 2024 --epochs 32 --patience 8 --batch 48 --d 96  --layers 3 --dropout 0.25 --wd 0.05 --out outputs/run2024
+$PY src/train.py --seed 7    --epochs 32 --patience 8 --batch 48 --d 96  --layers 3 --dropout 0.25 --wd 0.05 --out outputs/run7
 
 # GBDT 两支 + 堆叠 + 导出模型包
 $PY src/hgb_rich.py && $PY src/hgb_rich2.py
-$PY src/stack.py --ckpt outputs/v3/best.pt outputs/v2a/best.pt --extra outputs/hgb_rich/preds.npz
-$PY src/export.py            # -> artifacts/model.pt（CLI）
+$PY src/export.py --ckpt outputs/run42/best.pt outputs/run2024/best.pt outputs/run7/best.pt   # -> artifacts/model.pt
 $PY src/export_web.py        # -> web/public/model/（ONNX + GBDT，网页用）
 $PY src/check_web.py         # 随机抽 10 张谱，比对导出模型与 Predictor
 
@@ -148,22 +154,21 @@ bash scripts/run_all.sh
 | 方法 | val MAE | **test MAE** |
 |---|---|---|
 | 全部预测为训练均值 | 3.63 | — |
-| GBDT · 25 手工特征 | 0.944 | 0.878 |
-| GBDT · 41 特征（+ 判定线运动、键型） | 0.883 | 0.894 |
-| GBDT · 81 特征（+ 逐 note 聚合） | 0.869 | **0.880** |
-| Transformer v2（最好单模型） | 0.879 | 0.923 |
-| 3 个 Transformer 堆叠 | 0.842 | 0.873 |
-| 2 个 GBDT 堆叠 | 0.821 | 0.822 |
-| **5 网络 + 3 GBDT 堆叠（研究最终版）** | **0.816** | **0.821** |
-| **交付的模型包 `artifacts/model.pt`** | **0.814** | **0.823** |
+| GBDT · 25 手工特征 | 0.922 | 0.932 |
+| GBDT · 41 特征（+ 判定线运动、键型） | 0.894 | 0.839 |
+| GBDT · 81 特征（+ 逐 note 聚合） | 0.884 | 0.829 |
+| Transformer · d128 × 4（seed 42，最好单模型） | 0.826 | 0.839 |
+| Transformer · d96 × 3（seed 2024） | 0.827 | 0.888 |
+| Transformer · d96 × 3（seed 7） | 0.883 | 0.984 |
+| **交付的模型包 `artifacts/model.pt`（3 网络 + 2 GBDT + Ridge）** | **0.768** | **0.794** |
 
-分档误差（堆叠模型，测试集）：EZ 1.07 · HD 0.86 · **IN 0.55** · AT 0.98；
-按定数段：<12 的谱 0.97、12–15 的 0.70、≥15 的 0.63。玩家最在意的 IN/AT 段误差最小。
+分档误差（测试集）：EZ 1.04 · HD 0.88 · **IN 0.68** · AT 0.65；
+按定数段：<12 的谱 1.04、12–15 的 0.78、≥15 的 **0.47**。玩家最在意的 IN/AT 段误差最小。
 
 ### 为什么不是 0.5
 
-一个决定性的对照：81 维特征训 GBDT，**训练集 MAE 0.396、验证集 0.869**。
-把 851 张训练谱背到接近零误差之后，新谱仍是 0.87 —— 这族特征的可泛化信息在 0.87–0.88 饱和，
+一个决定性的对照：81 维特征训 GBDT，**训练集 MAE 0.293、验证集 0.884**。
+把 851 张训练谱背到接近零误差之后，新谱仍是 0.88 —— 这族特征的可泛化信息在 0.88 附近饱和，
 瓶颈在特征而不在网络。要压到 0.5 以内需要：逐 note 的判定线运动状态、和弦/手序的图结构、
 以及远比 1062 张更多的数据（玩家自制谱预训练）。
 
@@ -201,5 +206,5 @@ chart-difficulty-generator/
 
 - `data/`、`cache/`、`outputs/`、`vendor/`、`web/node_modules/`、`web/dist/` 都在 `.gitignore` 里，
   **训练数据不入库**（2.6 GB），`web/dist` 由 CI 构建。
-- 定数是人工评定的，同一谱不同谱师可能相差 0.2–0.5，0.82 的 MAE 已接近这层噪声。
+- 定数是人工评定的，同一谱不同谱师可能相差 0.2–0.5，0.79 的 MAE 已接近这层噪声。
 - 本项目仅用于研究，最终定数以官方为准。

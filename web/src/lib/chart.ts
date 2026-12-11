@@ -69,6 +69,12 @@ interface Row {
 
 export function parseChart(chart: RawChart): Chart {
   const lines = chart.judgeLineList ?? [];
+  // Note times are stored in 1/32 of a beat, not milliseconds (event start/endTime
+  // are ms). One unit is 60000/(bpm*32) ms; without this a 2.4-minute chart looks
+  // like it lasts 10 seconds.
+  let bpm = 120;
+  if (lines.length > 0) bpm = Math.max(...lines.map((l) => l.bpm ?? 120));
+  const msPerUnit = 60000 / (bpm * 32);
   const rows: Row[] = [];
   const evCounts = [0, 0, 0, 0];
   let nEvents = 0;
@@ -104,10 +110,10 @@ export function parseChart(chart: RawChart): Chart {
     for (const [arr, side] of sides) {
       for (const note of arr) {
         rows.push({
-          t: note.time,
+          t: note.time * msPerUnit,
           type: note.type,
           x: note.positionX ?? 0,
-          hold: note.holdTime ?? 0,
+          hold: (note.holdTime ?? 0) * msPerUnit,
           speed: note.speed ?? 1,
           floor: note.floorPosition ?? 0,
           line: li,
@@ -137,10 +143,6 @@ export function parseChart(chart: RawChart): Chart {
     for (const r of rows) lastEnd = Math.max(lastEnd, r.t + r.hold);
   }
   const duration = lastEnd / 1000;
-  let bpm = 120;
-  if (lines.length > 0) {
-    bpm = Math.max(...lines.map((l) => l.bpm ?? 120));
-  }
 
   const meta = [
     bpm,
