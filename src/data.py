@@ -1,0 +1,332 @@
+"""Chart parsing, label pairing and feature building for Phigros difficulty regression.
+
+The raw resource dump stores one JSON per (song, difficulty). Label pairing with
+difficulty.tsv requires Unicode NFKD normalisation: several song names in the TSV
+use decomposed kana while folder names use composed forms, so a naive equality
+match silently drops ~19 songs.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import unicodedata
+
+import numpy as np
+
+DIFFS = ("EZ", "HD", "IN", "AT")
+N_NOTE_TYPES = 8
+N_LINES = 32
+NOTE_COLS = ("time", "type", "x", "hold", "speed", "floor", "line", "side")
+N_CONT = 10  # 6 base + local density features
+EVENT_KEYS = ("judgeLineMoveEvents", "judgeLineRotateEvents", "speedEvents", "judgeLineDisappearEvents")
+N_META = 4 + len(EVENT_KEYS) + 5  # + counts, motion energies, rotation duration
+META_MOVE_ENERGY = 8
+META_ROT_ENERGY = 9
+META_ROT_MAX = 10
+META_ROT_DUR = 11
+META_MOVE_DUR = 12
+
+
+def norm_key(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return s.lower().replace(" ", "").replace("_", "").replace("-", "")
+
+
+def load_labels(info_dir: str) -> dict[str, dict[str, float]]:
+    path = os.path.join(info_dir, "difficulty.tsv")
+    out: dict[str, dict[str, float]] = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip()
+            if not line.strip():
+                continue
+            parts = line.split("\t")
+            key = norm_key(parts[0])
+            vals = {}
+            for name, v in zip(DIFFS, parts[1:]):
+                v = v.strip()
+                if v:
+                    vals[name] = float(v)
+            out[key] = vals
+    return out
+
+
+def parse_chart(path: str):
+    """Return (notes[L,8] float32, meta[N_META] float32) for one chart file."""
+    with open(path, encoding="utf-8") as f:
+        chart = json.load(f)
+    return parse_chart_obj(chart)
+
+
+def parse_chart_obj(chart: dict):
+    """Return (notes[L,8], meta[N_META]) for an already-decoded chart JSON object.
+
+    meta = bpm, n_lines, n_events, duration_s, per-event-type counts,
+    move energy, rotation energy, max rotation, rotation duration, move duration.
+    """
+    lines = chart["judgeLineList"]
+    rows = []
+    n_events = 0
+    ev_counts = [0] * len(EVENT_KEYS)
+    # Judge-line motion: how far lines travel and how much they rotate, and over
+    # how much wall-clock time. Gimmick-heavy charts read harder than their note
+    # density suggests, which is exactly where EZ/HD predictions are worst.
+    move_energy = rot_energy = rot_max = 0.0
+    move_dur = rot_dur = 0.0
+    for li, line in enumerate(lines):
+        for ei, k in enumerate(EVENT_KEYS):
+            ev_counts[ei] += len(line.get(k, []))
+        n_events += sum(len(line.get(k, [])) for k in EVENT_KEYS)
+        for e in line.get("judgeLineMoveEvents", []):
+            d1 = float(e.get("end", 0.0)) - float(e.get("start", 0.0))
+            d2 = float(e.get("end2", 0.0)) - float(e.get("start2", 0.0))
+            move_energy += math.hypot(d1, d2)
+            move_dur += max(0.0, float(e.get("endTime", 0.0)) - float(e.get("startTime", 0.0)))
+        for e in line.get("judgeLineRotateEvents", []):
+            d = abs(float(e.get("end", 0.0)) - float(e.get("start", 0.0)))
+            rot_energy += d
+            rot_max = max(rot_max, d)
+            rot_dur += max(0.0, float(e.get("endTime", 0.0)) - float(e.get("startTime", 0.0)))
+        for side, key in enumerate(("notesAbove", "notesBelow")):
+            for n in line.get(key, []):
+                rows.append(
+                    (
+                        float(n["time"]),
+                        float(n["type"]),
+                        float(n.get("positionX", 0.0)),
+                        float(n.get("holdTime", 0.0)),
+                        float(n.get("speed", 1.0)),
+                        float(n.get("floorPosition", 0.0)),
+                        float(li),
+                        float(side),
+                    )
+                )
+    rows.sort(key=lambda r: r[0])
+    notes = np.asarray(rows, dtype=np.float32)
+    if notes.size == 0:
+        notes = np.zeros((0, 8), dtype=np.float32)
+    duration = float((notes[:, 0] + notes[:, 3]).max()) / 1000.0 if len(notes) else 0.0
+    bpm = max(float(l.get("bpm", 120.0)) for l in lines) if lines else 120.0
+    meta = np.array(
+        [bpm, len(lines), n_events, duration]
+        + ev_counts
+        + [move_energy, rot_energy, rot_max, rot_dur / 1000.0, move_dur / 1000.0],
+        dtype=np.float32,
+    )
+    return notes, meta
+
+
+def build_cache(data_dir: str, cache_path: str) -> dict:
+    chart_dir = os.path.join(data_dir, "Phigros_Resource-chart")
+    labels = load_labels(os.path.join(data_dir, "Phigros_Resource-info"))
+    folders = sorted(f for f in os.listdir(chart_dir) if os.path.isdir(os.path.join(chart_dir, f)))
+
+    all_notes, all_meta, offsets = [], [], [0]
+    ys, diffs, songs, names = [], [], [], []
+    skipped = 0
+    for folder in folders:
+        key = norm_key(folder.rsplit(".", 1)[0])
+        if key not in labels:
+            skipped += 1
+            continue
+        for name in DIFFS:
+            if name not in labels[key]:
+                continue
+            path = os.path.join(chart_dir, folder, name + ".json")
+            if not os.path.exists(path):
+                continue
+            notes, meta = parse_chart(path)
+            if len(notes) < 8:
+                continue
+            all_notes.append(notes)
+            all_meta.append(meta)
+            offsets.append(offsets[-1] + len(notes))
+            ys.append(labels[key][name])
+            diffs.append(DIFFS.index(name))
+            songs.append(key)
+            names.append(folder + "/" + name)
+
+    cache = {
+        "notes": np.concatenate(all_notes).astype(np.float32),
+        "meta": np.asarray(all_meta, dtype=np.float32),
+        "offsets": np.asarray(offsets, dtype=np.int64),
+        "y": np.asarray(ys, dtype=np.float32),
+        "diff": np.asarray(diffs, dtype=np.int8),
+        "song": np.asarray(songs),
+        "name": np.asarray(names),
+    }
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    np.savez_compressed(cache_path, **cache)
+    print(f"cached {len(ys)} charts from {len(set(songs))} songs ({skipped} folders skipped) -> {cache_path}")
+    return cache
+
+
+def load_cache(cache_path: str) -> dict:
+    z = np.load(cache_path, allow_pickle=True)
+    return {k: z[k] for k in z.files}
+
+
+def chart_cont(notes: np.ndarray, duration: float) -> np.ndarray:
+    """Per-note continuous features, shape [L, N_CONT]."""
+    t_ms = notes[:, 0]
+    dt = np.diff(t_ms, prepend=t_ms[:1]) / 1000.0
+    dt[0] = 0.0
+    dt_n = np.log1p(np.clip(dt, 0.0, 5.0) * 20.0)
+    x_n = np.clip(notes[:, 2], -9.0, 9.0) / 4.5
+    hold_n = np.log1p(np.clip(notes[:, 3], 0.0, 4000.0) / 100.0)
+    speed_n = np.log1p(np.clip(notes[:, 4], 0.0, 10.0))
+    floor = notes[:, 5]
+    floor_n = np.sign(floor) * np.log1p(np.abs(floor)) / 5.0
+    rel_t = np.clip(t_ms / 1000.0 / max(duration, 1e-3), 0.0, 1.0)
+
+    # Local density: how many notes sit within +/-0.5 s, +/-1 s, and in the same
+    # chord (+/-30 ms). Cheap to compute from the sorted times, and it gives the
+    # model the "notes per second around me" signal it cannot easily infer from
+    # raw time deltas alone.
+    t_sorted = t_ms
+    def _count(win_ms: float) -> np.ndarray:
+        hi = np.searchsorted(t_sorted, t_sorted + win_ms, side="right")
+        lo = np.searchsorted(t_sorted, t_sorted - win_ms, side="left")
+        return (hi - lo).astype(np.float32)
+
+    cnt05 = np.log1p(_count(500.0)) / 4.0
+    cnt1 = np.log1p(_count(1000.0)) / 4.5
+    chord = np.log1p(_count(30.0)) / 2.0
+    dt_next = np.diff(t_ms, append=t_ms[-1:]) / 1000.0
+    dt_next_n = np.log1p(np.clip(dt_next, 0.0, 5.0) * 20.0)
+    return np.stack(
+        [dt_n, x_n, hold_n, speed_n, floor_n, rel_t, cnt05, cnt1, chord, dt_next_n], axis=1
+    ).astype(np.float32)
+
+
+def chart_global(notes: np.ndarray, meta: np.ndarray) -> np.ndarray:
+    """Chart-level summary vector (N_GLOBAL,), raw (not standardised).
+
+    Deliberately includes the strong hand-crafted statistics (multi-scale peak
+    note density, x spread, chord size, hold length, scroll speed, judge-line
+    event rates per type): the note stream adds pattern detail, but density and
+    gimmick intensity carry most of the difficulty signal.
+    """
+    bpm, n_lines, n_events, duration = (float(meta[i]) for i in range(4))
+    n = len(notes)
+    duration = max(duration, 1e-3)
+    if n == 0:
+        return np.zeros(N_GLOBAL, dtype=np.float32)
+    types, x, hold, t = notes[:, 1], notes[:, 2], notes[:, 3] / 1000.0, notes[:, 0] / 1000.0
+
+    def ratio(code: int) -> float:
+        return float((types == code).mean())
+
+    def window_density(w: float) -> np.ndarray:
+        idx = np.searchsorted(t, t + w, side="right")
+        return (idx - np.arange(n)).astype(np.float64) / w
+
+    d05, d1, d2 = window_density(0.5), window_density(1.0), window_density(2.0)
+    holds = hold[hold > 0]
+    _, chord_cnt = np.unique(np.round(t, 3), return_counts=True)
+    ev = [float(meta[4 + i]) / duration for i in range(len(EVENT_KEYS))]
+
+    # Judge-line motion (normalised by chart length / event duration).
+    rot_e = float(meta[META_ROT_ENERGY])
+    rot_d = float(meta[META_ROT_DUR])
+    mov_e = float(meta[META_MOVE_ENERGY])
+    mov_d = float(meta[META_MOVE_DUR])
+    motion = [
+        rot_e / duration,
+        rot_e / max(rot_d, 0.1),
+        float(meta[META_ROT_MAX]),
+        np.log1p(mov_e) / 6.0,
+        mov_e / max(mov_d, 0.1),
+        min(rot_d / duration, 5.0),
+        min(mov_d / duration, 5.0),
+    ]
+
+    # Key patterns: chords, jumps, jacks, direction reversals, hand switches.
+    dx = np.diff(x)
+    dt_s = np.diff(t)
+    close = (dt_s > 0) & (dt_s < 0.25)
+    if close.sum() >= 4:
+        step = np.abs(dx[close])
+        ddx = dx[close]
+        rev = float((np.sign(ddx[:-1]) * np.sign(ddx[1:]) < 0).mean()) if len(ddx) > 1 else 0.0
+        hand = float((np.sign(x[:-1]) != np.sign(x[1:]))[close].mean())
+        jack = float((np.abs(dx) < 0.6)[close].mean())
+        jump = float((np.abs(dx) > 2.0)[close].mean())
+        step_mean = float(step.mean())
+    else:
+        rev = hand = jack = jump = step_mean = 0.0
+    uniq_t, inv = np.unique(np.round(t, 3), return_inverse=True)
+    spread = np.zeros(len(uniq_t))
+    np.maximum.at(spread, inv, x)
+    np.minimum.at(spread, inv, -x)
+    chord_spread = spread  # max-min per chord
+    chord_spread = np.where(chord_cnt > 1, chord_spread, 0.0)
+    keys = [
+        float(chord_spread.mean()),
+        float(chord_spread.max()),
+        jack,
+        jump,
+        step_mean,
+        rev,
+        hand,
+    ]
+
+    return np.array(
+        [
+            np.log1p(n),
+            duration,
+            n / duration,
+            bpm,
+            n_lines,
+            n_events / duration,
+            ratio(3),
+            ratio(4),
+            ratio(1),
+            ratio(2),
+            float(d05.max()),
+            float(d1.max()),
+            float(d2.max()),
+            float(np.percentile(d1, 95)),
+            float(d1.mean()),
+            float(x.std()),
+            float(len(np.unique(np.round(x, 2))) / max(n, 1)),
+            float(chord_cnt.mean()),
+            float(chord_cnt.max()),
+            float(holds.mean()) if len(holds) else 0.0,
+            float(holds.max()) if len(holds) else 0.0,
+            float(notes[:, 4].mean()),
+            float(notes[:, 4].max()),
+            *ev,
+            *motion,
+            *keys,
+        ],
+        dtype=np.float32,
+    )
+
+
+N_GLOBAL = 27 + 7 + 7  # base + judge-line motion + key patterns
+
+
+def chart_aggregate(notes: np.ndarray, meta: np.ndarray) -> np.ndarray:
+    """N_GLOBAL global features + mean/std/p95/max of every per-note feature (81 dims).
+
+    This is the best single model's input (HGB, test MAE 0.880): distributions of the
+    per-note features carry information that their global averages lose.
+    """
+    cont = chart_cont(notes, float(meta[3]))
+    agg = np.concatenate([cont.mean(0), cont.std(0), np.percentile(cont, 95, axis=0), cont.max(0)])
+    return np.concatenate([chart_global(notes, meta), agg]).astype(np.float32)
+
+
+def window_starts(length: int, window: int, stride: int, random_shift: bool, rng=None):
+    if length <= window:
+        return [0]
+    if not random_shift:
+        starts = list(range(0, length - window + 1, stride))
+        if starts[-1] != length - window:
+            starts.append(length - window)
+        return starts
+    return [int(rng.integers(0, length - window + 1))]
