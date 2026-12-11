@@ -53,7 +53,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store" if ctype.startswith("application/json") else "public, max-age=300")
+        cache = "no-store" if (ctype.startswith("application/json") or ctype.startswith("text/html")) else "public, max-age=300"
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(body)
 
