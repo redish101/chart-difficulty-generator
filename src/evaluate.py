@@ -35,23 +35,45 @@ from model import DimSlice  # noqa: E402  (re-exported for callers)
 def load_model(ckpt_path: str, device: str):
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     a = ck["args"]
-    net = M.ChartTransformer(
-        d=a["d"],
-        layers=a["layers"],
-        heads=a["heads"],
-        ffn=a["d"] * 4,
-        dropout=0.0,
-        n_cont=a.get("n_cont", 6),
-        n_global=a.get("n_global", 8),
-        max_len=a["window"],
-    )
+    if a.get("arch") == "v2":
+        net = M.ChartTransformerV2(
+            d=a["d"],
+            layers=a["layers"],
+            heads=a["heads"],
+            ffn=a["d"] * 4,
+            dropout=0.0,
+            n_cont=a.get("n_cont", D.N_CONT),
+            n_global=a.get("n_global", 8),
+            n_agg=a.get("n_agg", 81),
+            max_len=a["window"],
+            n_stat=a.get("n_stat", 4),
+            wide=a.get("wide", 128),
+        )
+    else:
+        net = M.ChartTransformer(
+            d=a["d"],
+            layers=a["layers"],
+            heads=a["heads"],
+            ffn=a["d"] * 4,
+            dropout=0.0,
+            n_cont=a.get("n_cont", 6),
+            n_global=a.get("n_global", 8),
+            max_len=a["window"],
+        )
     net.load_state_dict(ck["state_dict"])
     net.to(device).eval()
     # Checkpoints trained before the feature upgrade expect fewer cont/global
     # columns; the extra columns are strict additions, so slicing recovers exactly
     # the inputs those models were trained on.
-    net = DimSlice(net, a.get("n_cont", 6), a.get("n_global", 8))
+    if a.get("n_cont", 6) != D.N_CONT or a.get("n_global", 8) != D.N_GLOBAL:
+        net = DimSlice(net, a.get("n_cont", 6), a.get("n_global", 8))
     return net, ck
+
+
+def stats_of(ck: dict):
+    glob = (ck["glob_mean"], ck["glob_std"])
+    agg = (ck["agg_mean"], ck["agg_std"]) if "agg_mean" in ck else None
+    return glob, agg
 
 
 def metrics(y: np.ndarray, p: np.ndarray) -> dict:
@@ -160,9 +182,16 @@ def main():
     preds_mean, preds_max = [], []
     for ckpt in args.ckpt:
         net, ck = load_model(ckpt, device)
-        gs = (ck["glob_mean"], ck["glob_std"])
+        gs, ags = stats_of(ck)
         res = INF.predict_charts(
-            net, cache, te, gs, window=ck["args"]["window"], stride=args.stride, device=device
+            net,
+            cache,
+            te,
+            gs,
+            window=ck["args"]["window"],
+            stride=args.stride,
+            device=device,
+            agg_stats=ags,
         )
         preds_mean.append(res["mean"] * ck["y_std"] + ck["y_mean"])
         preds_max.append(res["max"] * ck["y_std"] + ck["y_mean"])
@@ -210,9 +239,16 @@ def main():
     if os.path.exists(bp) and len(args.ckpt) > 0:
         bz = np.load(bp)
         net, ck = load_model(args.ckpt[0], device)
-        gs = (ck["glob_mean"], ck["glob_std"])
+        gs, ags = stats_of(ck)
         vp = INF.predict_charts(
-            net, cache, va, gs, window=ck["args"]["window"], stride=args.stride, device=device
+            net,
+            cache,
+            va,
+            gs,
+            window=ck["args"]["window"],
+            stride=args.stride,
+            device=device,
+            agg_stats=ags,
         )["mean"]
         vp = vp * ck["y_std"] + ck["y_mean"]
         best_w, best_m = 1.0, np.abs(vp - y_all[va]).mean()

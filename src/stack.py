@@ -31,8 +31,16 @@ def model_feats(ckpt_path: str, cache, indices, device: str):
     net, ck = load_model(ckpt_path, device)
     a = ck["args"]
     stats = (ck["glob_mean"], ck["glob_std"])
+    agg = (ck["agg_mean"], ck["agg_std"]) if "agg_mean" in ck else None
     out = INF.predict_charts(
-        net, cache, indices, stats, window=a["window"], stride=a["stride"], device=device
+        net,
+        cache,
+        indices,
+        stats,
+        window=a["window"],
+        stride=a["stride"],
+        device=device,
+        agg_stats=agg,
     )
     y_mean, y_std = ck["y_mean"], ck["y_std"]
     return np.stack([out["mean"] * y_std + y_mean, out["max"] * y_std + y_mean], axis=1)
@@ -47,9 +55,12 @@ def main():
     ap.add_argument("--extra", nargs="*", default=[], help="extra npz files with val_pred/test_pred")
     ap.add_argument("--alpha", type=float, default=1.0)
     ap.add_argument("--out", default="outputs")
+    ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = args.device
+    if device == "auto":
+        device = "mps" if torch.backends.mps.is_available() else "cpu"
     cache = D.load_cache(args.cache)
     tr, va, te = build_split(cache, args.split)
     y = cache["y"].astype(np.float64)

@@ -81,6 +81,12 @@ def main():
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--ema", type=float, default=0.995)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--arch", default="v1", choices=["v1", "v2"])
+    ap.add_argument("--windows", type=int, default=1, help="training windows sampled per chart per epoch")
+    ap.add_argument("--mirror", action="store_true", help="random left/right mirroring as augmentation")
+    ap.add_argument("--n-stat", type=int, default=4)
+    ap.add_argument("--wide", type=int, default=128)
+    ap.add_argument("--init-from", default="", help="warm-start weights from an existing checkpoint")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -96,8 +102,17 @@ def main():
     tr, va, te = build_split(cache, args.split)
     print(f"split: train {len(tr)} val {len(va)} test {len(te)} charts", flush=True)
 
-    ds_tr = DS.ChartWindows(cache, tr, window=args.window, train=True, seed=args.seed)
+    ds_tr = DS.ChartWindows(
+        cache,
+        tr,
+        window=args.window,
+        train=True,
+        seed=args.seed,
+        repeats=args.windows,
+        mirror=args.mirror,
+    )
     glob_stats = (ds_tr.glob_mean, ds_tr.glob_std)
+    agg_stats = (ds_tr.agg_mean, ds_tr.agg_std)
     y_all = cache["y"].astype(np.float32)
     y_mean, y_std = float(y_all[tr].mean()), float(y_all[tr].std())
     print(f"target mean {y_mean:.3f} std {y_std:.3f}", flush=True)
@@ -105,16 +120,40 @@ def main():
     loader = DataLoader(ds_tr, batch_size=args.batch, shuffle=True, collate_fn=DS.collate, drop_last=True)
 
     n_global = int(ds_tr.glob_mean.shape[0])
-    net = M.ChartTransformer(
-        d=args.d,
-        layers=args.layers,
-        heads=args.heads,
-        ffn=args.d * 4,
-        dropout=args.dropout,
-        n_cont=D.N_CONT,
-        n_global=n_global,
-        max_len=args.window,
-    ).to(device)
+    n_agg = int(ds_tr.agg_mean.shape[0])
+    use_agg = args.arch == "v2"
+
+    def build_net(dropout: float):
+        if use_agg:
+            return M.ChartTransformerV2(
+                d=args.d,
+                layers=args.layers,
+                heads=args.heads,
+                ffn=args.d * 4,
+                dropout=dropout,
+                n_cont=D.N_CONT,
+                n_global=n_global,
+                n_agg=n_agg,
+                max_len=args.window,
+                n_stat=args.n_stat,
+                wide=args.wide,
+            )
+        return M.ChartTransformer(
+            d=args.d,
+            layers=args.layers,
+            heads=args.heads,
+            ffn=args.d * 4,
+            dropout=dropout,
+            n_cont=D.N_CONT,
+            n_global=n_global,
+            max_len=args.window,
+        )
+
+    net = build_net(args.dropout).to(device)
+    if args.init_from:
+        prev = torch.load(args.init_from, map_location="cpu", weights_only=False)
+        net.load_state_dict(prev["state_dict"])
+        print(f"warm start from {args.init_from} (epoch {prev.get('epoch')})", flush=True)
     n_params = sum(p.numel() for p in net.parameters())
     print(f"params {n_params/1e6:.3f}M", flush=True)
 
@@ -130,16 +169,7 @@ def main():
         return args.lr * (0.05 + 0.95 * 0.5 * (1 + np.cos(np.pi * p)))
 
     ema = EMA(net, args.ema)
-    ema_net = M.ChartTransformer(
-        d=args.d,
-        layers=args.layers,
-        heads=args.heads,
-        ffn=args.d * 4,
-        dropout=0.0,
-        n_cont=D.N_CONT,
-        n_global=n_global,
-        max_len=args.window,
-    ).to(device)
+    ema_net = build_net(0.0).to(device)
 
     best_mae, best_epoch, bad = 1e9, -1, 0
     history = []
@@ -154,7 +184,12 @@ def main():
                 g["lr"] = lr_at(step)
             b = {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in b.items()}
             z = (b["y"] - y_mean) / y_std
-            pred = net(b["type"], b["cont"], b["line"], b["side"], b["glob"], b["mask"])
+            if use_agg:
+                pred = net(
+                    b["type"], b["cont"], b["line"], b["side"], b["glob"], b["mask"], agg=b["agg"]
+                )
+            else:
+                pred = net(b["type"], b["cont"], b["line"], b["side"], b["glob"], b["mask"])
             loss = torch.nn.functional.smooth_l1_loss(pred, z, beta=0.3)
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -167,13 +202,27 @@ def main():
         train_loss = tot / max(cnt, 1)
 
         pred_raw = INF.predict_charts(
-            net, cache, va, glob_stats, window=args.window, stride=args.val_stride, device=device
+            net,
+            cache,
+            va,
+            glob_stats,
+            window=args.window,
+            stride=args.val_stride,
+            device=device,
+            agg_stats=agg_stats,
         )["mean"]
         raw_mae = mae_in_units(pred_raw, y_all[va], y_mean, y_std)
 
         ema.copy_to(ema_net)
         pred_val = INF.predict_charts(
-            ema_net, cache, va, glob_stats, window=args.window, stride=args.val_stride, device=device
+            ema_net,
+            cache,
+            va,
+            glob_stats,
+            window=args.window,
+            stride=args.val_stride,
+            device=device,
+            agg_stats=agg_stats,
         )["mean"]
         ema_mae = mae_in_units(pred_val, y_all[va], y_mean, y_std)
         val_mae = min(raw_mae, ema_mae)
@@ -202,11 +251,18 @@ def main():
                 {
                     "state_dict": state,
                     "use_ema": bool(use_ema),
-                    "args": {**vars(args), "n_cont": D.N_CONT, "n_global": n_global},
+                    "args": {
+                        **vars(args),
+                        "n_cont": D.N_CONT,
+                        "n_global": n_global,
+                        "n_agg": n_agg if use_agg else 0,
+                    },
                     "y_mean": y_mean,
                     "y_std": y_std,
                     "glob_mean": ds_tr.glob_mean,
                     "glob_std": ds_tr.glob_std,
+                    "agg_mean": ds_tr.agg_mean,
+                    "agg_std": ds_tr.agg_std,
                     "epoch": epoch,
                     "val_mae": val_mae,
                 },
