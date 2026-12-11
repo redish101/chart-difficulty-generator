@@ -105,7 +105,6 @@ export default function App() {
       <header className="page-header">
         <div className="wrap">
           <h1>Phigros 定数预测</h1>
-          <p className="tagline">上传谱面 JSON，在浏览器里直接算出定数。</p>
         </div>
       </header>
 
@@ -115,7 +114,7 @@ export default function App() {
           <p className="muted">
             选择 <code>judgeLineList</code> 格式的谱面文件（官方 <code>EZ.json</code> /{" "}
             <code>HD.json</code> / <code>IN.json</code> / <code>AT.json</code>，或 Phira 的 RPE
-            谱面）。文件和推理都在你的浏览器里完成，不会上传到任何服务器。
+            谱面）。
           </p>
           <div
             className={"dropzone" + (dragging ? " dragging" : "")}
@@ -203,23 +202,29 @@ export default function App() {
         <section className="card">
           <h2>关于</h2>
           <p>
-            模型在 1062 张官方谱面上训练，按歌曲分组划分，测试集平均绝对误差{" "}
-            <strong>{mae.toFixed(3)}</strong> 定数，排序相关（Spearman）{spearman.toFixed(3)}。
+            这个页面把谱面直接映射到定数。模型用官方资源包里的 1062 张谱面训练（329 首歌的
+            EZ/HD/IN/AT，定数取自 <code>difficulty.tsv</code>），按歌曲分组划分，同一首歌的不同难度
+            不会同时落在训练集和测试集。测试集 111 张，平均绝对误差{" "}
+            <strong>{mae.toFixed(3)}</strong> 定数，Spearman {spearman.toFixed(3)}。
           </p>
-          <p className="muted small">
-            模型组合：Transformer × 3（ONNX Runtime Web）+ GBDT × 2（树在 JS 里遍历）+ Ridge 堆叠。
-            页面是纯静态的，推理全部在浏览器内完成，可以直接部署到 GitHub Pages。
+          <p>
+            推理分三路：note 序列（时间、类型、横坐标、hold 时长、速度、所在判定线）按 512 note
+            切窗，送进 4 层 Transformer，推理时滑窗取均值；41 维与 81 维整谱统计量（多尺度密度、
+            键型分布、判定线运动）各训一个 GBDT；这些输出连同各自的“最难窗口”再由验证集上拟合的
+            非负 Ridge 加权，权重是学出来的，贡献小的模型会被压到 0。
+          </p>
+          <p>
+            局限也说清楚：定数由谱师人工评定，同一张谱不同人可能差 0.2–0.5；训练数据只有官方谱面，
+            玩家自制谱（比如 flick 占比很高）容易被高估；最终定数以官方为准。
           </p>
         </section>
       </main>
 
       <footer className="page-footer">
         <div className="wrap">
-          <span>chart-difficulty-generator</span>
-          <span className="dot">•</span>
-          <span>纯前端 · 本地推理</span>
-          <span className="dot">•</span>
-          <span>仅供研究，定数以官方为准</span>
+          <a href="https://github.com/redish101/chart-difficulty-generator">
+            redish101/chart-difficulty-generator
+          </a>
         </div>
       </footer>
     </>
