@@ -113,9 +113,9 @@ export default function App() {
         <section className="card">
           <h2>上传谱面</h2>
           <p className="muted">
-            选择 <code>judgeLineList</code> 格式的谱面文件（<code>EZ.json</code> /{" "}
-            <code>HD.json</code> / <code>IN.json</code> / <code>AT.json</code>）。
-            文件和推理都在你的浏览器里完成，不会上传到任何服务器。
+            选择 <code>judgeLineList</code> 格式的谱面文件（官方 <code>EZ.json</code> /{" "}
+            <code>HD.json</code> / <code>IN.json</code> / <code>AT.json</code>，或 Phira 的 RPE
+            谱面）。文件和推理都在你的浏览器里完成，不会上传到任何服务器。
           </p>
           <div
             className={"dropzone" + (dragging ? " dragging" : "")}

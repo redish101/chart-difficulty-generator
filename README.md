@@ -88,6 +88,12 @@ Vite 的 `base` 是 `./`，所以项目页 `https://<user>.github.io/<repo>/` �
 所有 `nps`、局部密度、时间间隔特征都会偏 10 倍以上。转换系数是 `60000/(bpm*32)` 毫秒，Python 与
 TypeScript 两端都做了这个换算（`data.parse_chart_obj`、`web/src/lib/chart.ts`）。
 
+**坑 3**：Phira / Re:PhiEdit 导出的谱面（`.rpe.json`、`.pec` 转出的 json）也带 `judgeLineList`，
+但结构不同：note 在 `line.notes` 里、时间是相对 `BPMList` 的 `[拍, 分子, 分母]`、坐标是 ±540 像素、
+判定线事件按 `eventLayers` 分组。`data.convert_rpe()` 与 `web/src/lib/chart.ts` 的 `convertRpe()`
+会先把它们改写成官方布局（时间换算到 1/32 拍、坐标 ÷60、moveX/moveY 拆成 x/y 分量、假 note 丢弃），
+再走同一条流水线，所以 CLI 和网页都能直接吃 Phira 谱面。
+
 ## 模型
 
 ### 逐 note 输入

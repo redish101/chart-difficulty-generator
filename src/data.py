@@ -61,12 +61,164 @@ def parse_chart(path: str):
     return parse_chart_obj(chart)
 
 
+# --- RPE / Phira chart support -------------------------------------------------
+# Charts from Phira (and Re:PhiEdit) share the key name "judgeLineList" but use a
+# different schema: notes live in `line["notes"]`, times are `[beat, num, den]`
+# 1/4-beat tuples against a global `BPMList`, positions are pixels (-540..540)
+# instead of Phigros' -9..9 units, and judge-line events are grouped per layer
+# (moveXEvents / moveYEvents / rotateEvents / speedEvents / alphaEvents).
+# convert_rpe() rewrites such a chart into the official layout so the rest of the
+# pipeline (training features, ONNX exports, the browser) needs no special case.
+
+RPE_PX_PER_UNIT = 60.0  # 540 px <-> 9 Phigros units
+
+
+def _is_rpe(chart: dict) -> bool:
+    if "BPMList" in chart:
+        return True
+    for line in chart.get("judgeLineList", ()):
+        if "notes" in line or "eventLayers" in line:
+            return True
+    return False
+
+
+def _beats(spec) -> float:
+    """RPE time -> beats.  Either a plain number or [beat, num, den]."""
+    if isinstance(spec, (int, float)):
+        return float(spec)
+    if isinstance(spec, (list, tuple)) and spec:
+        first = float(spec[0])
+        if len(spec) >= 3 and float(spec[2]) != 0.0:
+            return first + float(spec[1]) / float(spec[2])
+        return first
+    return 0.0
+
+
+def _beat_to_ms(bpm_list) -> tuple:
+    """Piecewise beat -> millisecond converter, plus the chart's opening BPM."""
+    segs = sorted(
+        ((_beats(e.get("startTime", [0, 0, 1])), float(e.get("bpm", 120.0))) for e in bpm_list),
+        key=lambda s: s[0],
+    )
+    if not segs:
+        segs = [(0.0, 120.0)]
+
+    def conv(beat: float) -> float:
+        total = 0.0
+        for i, (start, bpm) in enumerate(segs):
+            stop = segs[i + 1][0] if i + 1 < len(segs) else float("inf")
+            if beat <= start:
+                break
+            total += (min(beat, stop) - start) * 60000.0 / bpm
+            if beat <= stop:
+                break
+        return total
+
+    return conv, segs[0][1]
+
+
+def convert_rpe(chart: dict) -> dict:
+    """Rewrite an RPE / Phira chart into the official Phigros JSON layout."""
+    beat_ms, base_bpm = _beat_to_ms(chart.get("BPMList") or [])
+    ms_per_unit = 60000.0 / (base_bpm * 32.0)
+    # Official note times are 1/32 beat; express RPE beats in that same unit so
+    # parse_chart_obj's bpm * 32 conversion lands on the real milliseconds.
+    def units(spec) -> float:
+        return beat_ms(_beats(spec)) / ms_per_unit
+
+    out_lines = []
+    for line in chart.get("judgeLineList", ()):
+        move, rot, spd, disap = [], [], [], []
+        for layer in line.get("eventLayers") or [line]:
+            for e in layer.get("moveXEvents", ()):
+                move.append(
+                    {
+                        "startTime": beat_ms(_beats(e.get("startTime"))),
+                        "endTime": beat_ms(_beats(e.get("endTime"))),
+                        "start": float(e.get("start", 0.0)) / RPE_PX_PER_UNIT,
+                        "end": float(e.get("end", 0.0)) / RPE_PX_PER_UNIT,
+                        "start2": 0.0,
+                        "end2": 0.0,
+                    }
+                )
+            for e in layer.get("moveYEvents", ()):
+                move.append(
+                    {
+                        "startTime": beat_ms(_beats(e.get("startTime"))),
+                        "endTime": beat_ms(_beats(e.get("endTime"))),
+                        "start": 0.0,
+                        "end": 0.0,
+                        "start2": float(e.get("start", 0.0)) / RPE_PX_PER_UNIT,
+                        "end2": float(e.get("end", 0.0)) / RPE_PX_PER_UNIT,
+                    }
+                )
+            for e in layer.get("rotateEvents", ()):
+                rot.append(
+                    {
+                        "startTime": beat_ms(_beats(e.get("startTime"))),
+                        "endTime": beat_ms(_beats(e.get("endTime"))),
+                        "start": float(e.get("start", 0.0)),
+                        "end": float(e.get("end", 0.0)),
+                    }
+                )
+            for e in layer.get("speedEvents", ()):
+                spd.append(
+                    {
+                        "startTime": beat_ms(_beats(e.get("startTime"))),
+                        "endTime": beat_ms(_beats(e.get("endTime"))),
+                        "start": float(e.get("start", 0.0)),
+                        "end": float(e.get("end", 0.0)),
+                    }
+                )
+            for e in layer.get("alphaEvents", ()):
+                if float(e.get("end", 255.0)) <= 0.5:
+                    disap.append(
+                        {
+                            "startTime": beat_ms(_beats(e.get("startTime"))),
+                            "endTime": beat_ms(_beats(e.get("endTime"))),
+                            "start": 0.0,
+                            "end": 0.0,
+                        }
+                    )
+
+        above, below = [], []
+        for n in line.get("notes", ()):
+            if isinstance(n.get("isFake"), (int, float)) and n["isFake"]:
+                continue
+            start = units(n.get("startTime"))
+            hold = units(n.get("endTime")) - start if int(n.get("type", 0)) == 3 else 0.0
+            note = {
+                "time": start,
+                "type": int(n.get("type", 0)),
+                "positionX": float(n.get("positionX", 0.0)) / RPE_PX_PER_UNIT,
+                "holdTime": max(hold, 0.0),
+                "speed": float(n.get("speed", 1.0)),
+                "floorPosition": 0.0,
+            }
+            (above if int(n.get("above", 1)) == 1 else below).append(note)
+
+        out_lines.append(
+            {
+                "bpm": base_bpm,
+                "notesAbove": above,
+                "notesBelow": below,
+                "judgeLineMoveEvents": move,
+                "judgeLineRotateEvents": rot,
+                "speedEvents": spd,
+                "judgeLineDisappearEvents": disap,
+            }
+        )
+    return {"judgeLineList": out_lines}
+
+
 def parse_chart_obj(chart: dict):
     """Return (notes[L,8], meta[N_META]) for an already-decoded chart JSON object.
 
     meta = bpm, n_lines, n_events, duration_s, per-event-type counts,
     move energy, rotation energy, max rotation, rotation duration, move duration.
     """
+    if _is_rpe(chart):
+        chart = convert_rpe(chart)
     lines = chart["judgeLineList"]
     # Note times are not milliseconds: the official format stores them in 1/32 of
     # a beat, so one unit is 60/(bpm*32) seconds (a 140 BPM chart: 13.4 ms).
