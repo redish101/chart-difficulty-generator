@@ -45,7 +45,7 @@ notes 996 · 10.7 s · 140 BPM · 93.5 nps · 4 windows
 
 ![网页界面](docs/screenshot.png)
 
-页面是 GitHub Pages 式的排版：顶部渐变色标题栏、居中 860px 内容列、白底卡片。
+页面是 GitHub Pages 默认主题那种朴素排版：白底、居中标题、细灰分隔线，内容按 README 样式排。
 拖入 `judgeLineList` 格式的谱面 JSON，约 150 ms 返回结果（CPU 推理）。
 重新构建前端：
 
@@ -98,7 +98,7 @@ cd web && npm install && npm run build   # 产物写到 web/dist，被 server/ap
 
 > ⚠️ 本机（torch 2.14.1 / M1）上 `nn.TransformerEncoderLayer` 有病态慢路径：16×1024 单层 forward 585 ms，
 > 等价的手写 block（`F.scaled_dot_product_attention`）只要 253 ms/4 层。所以 block 是手写的。
-> 同一负载下 MPS 比 CPU 快约 1.5×；但两个训练进程并行会互相抢占 MPS，吞吐反而下降，务必串行。
+> 训练请串行执行：两个进程并行会互相抢设备，每一步都变慢，总吞吐反而下降。
 
 ## 训练 / 评估
 
@@ -112,7 +112,7 @@ cd web && npm install && npm run build   # 产物写到 web/dist，被 server/ap
 # 一次性：解析谱面 -> cache/charts.npz（约 40 s）
 $PY -c "import sys;sys.path.insert(0,'src');import data;data.build_cache('data','cache/charts.npz')"
 
-# 训练（MPS 自动启用；单轮约 10 分钟）
+# 训练（单轮约 10 分钟）
 $PY src/train.py --seed 42 --epochs 32 --patience 8 --batch 48 --d 128 --layers 4 --out outputs/v3
 
 # GBDT 两支 + 堆叠 + 导出可服务的模型包

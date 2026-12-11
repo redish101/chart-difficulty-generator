@@ -115,13 +115,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Serve the chart difficulty web UI")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
-    ap.add_argument("--device", default="cpu", help="cpu or mps")
     args = ap.parse_args()
 
     if not os.path.isdir(WEB):
         sys.exit("web/dist is missing; run `npm install && npm run build` inside web/")
     t = time.time()
-    Handler.predictor = Predictor(device=args.device)
+    Handler.predictor = Predictor(device="cpu")
     Handler.metrics = load_metrics()
     print(f"model loaded in {time.time() - t:.1f}s", flush=True)
 

@@ -188,7 +188,7 @@ export default function App() {
         <div className="wrap">
           <span>chart-difficulty-generator</span>
           <span className="dot">•</span>
-          <span>PyTorch · Apple MPS</span>
+          <span>PyTorch · 本地推理</span>
           <span className="dot">•</span>
           <span>仅供研究，定数以官方为准</span>
         </div>
