@@ -41,7 +41,7 @@ notes 996 · 142.7 s · 140 BPM · 7.0 nps · 4 windows
 
 ![网页界面](docs/screenshot.png)
 
-页面是 GitHub Pages 默认主题那种朴素排版：白底、居中标题、细灰分隔线，内容按 README 样式排。
+页面是 GitHub Pages 默认主题那种朴素排版：白底、左对齐大标题、细灰分隔线，内容按 README 样式排。
 拖入 `judgeLineList` 格式的谱面 JSON，浏览器里算完直接出结果，**文件不会被上传到任何地方**，
 第一次打开需要下载 14.8 MB 的 onnxruntime wasm 和 9 MB 的模型，之后走 HTTP 缓存。
 
