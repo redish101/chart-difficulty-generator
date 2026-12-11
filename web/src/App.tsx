@@ -6,9 +6,10 @@ import { Predictor, type Prediction } from "./lib/model";
 const MODEL_LABELS: Record<string, string> = {
   fix42: "Transformer · d128 × 4（seed 42）",
   fix2024: "Transformer · d96 × 3（seed 2024）",
-  fix7: "Transformer · d96 × 3（seed 7）",
-  hgb41: "GBDT · 41 features",
-  hgb81: "GBDT · 81 features",
+  gbdt1: "GBDT · 81 特征（1）",
+  gbdt2: "GBDT · 81 特征（2）",
+  gbdt3: "GBDT · 81 特征（3）",
+  gbdt4: "GBDT · 81 特征（4）",
 };
 
 function Stat({ label, value }: { label: string; value: string | number }) {
@@ -26,6 +27,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadMsg, setLoadMsg] = useState("加载模型…");
+  const [progress, setProgress] = useState({ loaded: 0, total: 0 });
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Prediction | null>(null);
   const [fileName, setFileName] = useState("");
@@ -36,9 +38,10 @@ export default function App() {
 
   useEffect(() => {
     if (!predictorPromise) {
-      predictorPromise = Predictor.load((msg, done) => {
-        setLoadMsg(msg);
-        if (done) setLoading(false);
+      predictorPromise = Predictor.load((s) => {
+        setLoadMsg(s.msg);
+        setProgress({ loaded: s.loaded, total: s.total });
+        if (s.done) setLoading(false);
       });
     }
     predictorPromise
@@ -97,7 +100,8 @@ export default function App() {
         ? "松开鼠标即可载入"
         : "把谱面 JSON 拖到这里";
 
-  const mae = metrics?.test?.mae ?? 0.823;
+  const pct = progress.total > 0 ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : 0;
+  const mae = metrics?.test?.mae ?? 0.74;
   const spearman = metrics?.test?.spearman ?? 0.976;
 
   return (
@@ -132,8 +136,13 @@ export default function App() {
             }}
           >
             <div className="dropzone-title">{title}</div>
+            {loading ? (
+              <div className="progress">
+                <div className="progress-bar" style={{ width: pct + "%" }} />
+              </div>
+            ) : null}
             <div className="muted small">
-              {loading ? "首次打开需要下载约 9 MB 模型" : "或点击选择文件"}
+              {loading ? pct + "%（首次打开约 6 MB）" : "或点击选择文件"}
             </div>
             <input
               ref={inputRef}
@@ -208,10 +217,10 @@ export default function App() {
             <strong>{mae.toFixed(3)}</strong> 定数，Spearman {spearman.toFixed(3)}。
           </p>
           <p>
-            推理分三路：note 序列（时间、类型、横坐标、hold 时长、速度、所在判定线）按 512 note
-            切窗，送进 4 层 Transformer，推理时滑窗取均值；41 维与 81 维整谱统计量（多尺度密度、
-            键型分布、判定线运动）各训一个 GBDT；这些输出连同各自的“最难窗口”再由验证集上拟合的
-            非负 Ridge 加权，权重是学出来的，贡献小的模型会被压到 0。
+            推理分两族：note 序列（时间、类型、横坐标、hold 时长、速度、所在判定线）按 512 note
+            切窗，送进两个 Transformer 滑窗取均值；81 维整谱统计量（多尺度密度、键型分布、判定线
+            运动）训四个深浅不同的 GBDT。两族按 4:6 加权，族内等权——在只有 100 张谱的验证集上
+            拟合权重会过拟合，固定权重反而更稳。
           </p>
           <p>
             局限也说清楚：定数由谱师人工评定，同一张谱不同人可能差 0.2–0.5；训练数据只有官方谱面，

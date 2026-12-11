@@ -156,7 +156,7 @@ def main():
             tag = entry["tag"]
             gm = np.asarray(entry["glob_mean"], dtype=np.float32)
             gs = np.asarray(entry["glob_std"], dtype=np.float32)
-            ng, nc = len(gm), entry["net"].n_cont
+            ng, nc = len(gm), getattr(entry["net"], "n_cont", N_CONT)
             pad_m = np.zeros(N_GLOBAL, dtype=np.float32)
             pad_s = np.ones(N_GLOBAL, dtype=np.float32)
             pad_m[:ng] = gm
@@ -164,7 +164,8 @@ def main():
             fname = "transformer_" + tag + ".onnx"
             export_transformer(WebNet(entry["net"]), os.path.join(args.out, fname))
             nets_meta.append({
-                "tag": tag, "file": fname, "n_cont": int(nc), "n_global": int(ng),
+                "tag": tag, "file": fname, "bytes": os.path.getsize(os.path.join(args.out, fname)),
+                "n_cont": int(nc), "n_global": int(ng),
                 "y_mean": float(entry["y_mean"]), "y_std": float(entry["y_std"]),
                 "glob_mean": pad_m.tolist(), "glob_std": pad_s.tolist(),
             })
@@ -178,11 +179,14 @@ def main():
         tag = hgb["tag"]
         fname = "gbdt_" + tag + ".bin"
         info = export_gbdt(hgb["model"], os.path.join(args.out, fname))
-        gbdts_meta.append({"tag": tag, "file": fname, "kind": hgb["kind"], **info})
+        gbdts_meta.append({"tag": tag, "file": fname, "bytes": os.path.getsize(os.path.join(args.out, fname)),
+                           "kind": hgb["kind"], **info})
         names.append(tag)
         print("exported", fname, info)
 
+    total_bytes = sum(m["bytes"] for m in nets_meta + gbdts_meta)
     meta = {
+        "total_bytes": total_bytes,
         "window": int(bundle.get("window", 512)),
         "stride": int(bundle.get("stride", 256)),
         "weights": [float(w) for w in bundle["weights"]],

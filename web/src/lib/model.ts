@@ -7,9 +7,17 @@ import { parseChart } from "./chart";
 import { N_CONT, N_GLOBAL, chartAggregate, chartCont, chartGlobal } from "./features";
 import { Gbdt, type GbdtMeta } from "./trees";
 
+export interface LoadState {
+  msg: string;
+  loaded: number;
+  total: number;
+  done?: boolean;
+}
+
 export interface NetMeta {
   tag: string;
   file: string;
+  bytes?: number;
   n_cont: number;
   n_global: number;
   y_mean: number;
@@ -19,6 +27,7 @@ export interface NetMeta {
 }
 
 export interface Meta {
+  total_bytes?: number;
   window: number;
   stride: number;
   weights: number[];
@@ -142,20 +151,59 @@ export class Predictor {
     this.gbdts = gbdts;
   }
 
-  static async load(onProgress?: (msg: string, done?: boolean) => void): Promise<Predictor> {
-    onProgress?.("加载模型描述…");
+  static async load(onProgress?: (state: LoadState) => void): Promise<Predictor> {
+    const push = (msg: string, loaded: number, total: number, done = false) =>
+      onProgress?.({ msg, loaded, total, done });
+
+    push("读取模型清单…", 0, 1);
     const meta = (await (await fetch(BASE + "model/meta.json")).json()) as Meta;
+    const total = meta.total_bytes ?? 0;
+    let loaded = 0;
+
+    const download = async (file: string, msg: string): Promise<ArrayBuffer> => {
+      const res = await fetch(BASE + "model/" + file);
+      if (!res.ok) throw new Error(file + " 下载失败（HTTP " + res.status + "）");
+      if (!res.body) {
+        const buf = await res.arrayBuffer();
+        loaded += buf.byteLength;
+        push(msg, loaded, total);
+        return buf;
+      }
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        chunks.push(value);
+        got += value.byteLength;
+        loaded += value.byteLength;
+        push(msg, loaded, total);
+      }
+      const out = new Uint8Array(got);
+      let off = 0;
+      for (const c of chunks) {
+        out.set(c, off);
+        off += c.byteLength;
+      }
+      return out.buffer;
+    };
+
     const sessions: ort.InferenceSession[] = [];
     for (const net of meta.nets) {
-      onProgress?.("加载网络 " + net.tag + "…");
-      sessions.push(await ort.InferenceSession.create(BASE + "model/" + net.file, { executionProviders: ["wasm"] }));
+      const buf = await download(net.file, "下载 " + net.tag + "…");
+      push("编译 " + net.tag + "…", loaded, total);
+      sessions.push(
+        await ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ["wasm"] }),
+      );
     }
     const gbdts: Gbdt[] = [];
     for (const g of meta.gbdts) {
-      const buf = await (await fetch(BASE + "model/" + g.file)).arrayBuffer();
+      const buf = await download(g.file, "下载 " + g.tag + "…");
       gbdts.push(new Gbdt(g, buf));
     }
-    onProgress?.("模型就绪", true);
+    push("模型就绪", total || 1, total || 1, true);
     return new Predictor(meta, sessions, gbdts);
   }
 

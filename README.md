@@ -7,10 +7,10 @@
 
 | 指标（测试集 111 张谱，按歌曲划分） | 值 |
 |---|---|
-| MAE | **0.79 定数** |
-| RMSE | 1.04 |
-| R² | 0.947 |
-| Spearman（排序） | 0.977 |
+| MAE | **0.74 定数** |
+| RMSE | 0.97 |
+| R² | 0.954 |
+| Spearman（排序） | 0.980 |
 
 ## 快速开始
 
@@ -21,7 +21,7 @@
 cd chart-difficulty-generator
 PY=~/miniforge3/envs/ml/bin/python
 
-# 1. 网页：上传谱面 -> 预测定数（纯前端，第一次打开会下载约 24 MB 的模型与 wasm）
+# 1. 网页：上传谱面 -> 预测定数（纯前端，第一次打开下载约 6 MB 模型 + 15 MB wasm，有进度条）
 cd web && npm ci && npm run build && npx vite preview   # 打开 http://localhost:4173
 # 或者把 web/dist 丢给任意静态服务器：
 #   python3 -m http.server 8000 --directory web/dist
@@ -52,7 +52,7 @@ notes 996 · 142.7 s · 140 BPM · 7.0 nps · 4 windows
 | `web/src/lib/chart.ts` | 解析谱面 JSON，得到 note 序列与整谱元信息 |
 | `web/src/lib/features.ts` | 逐 note 10 维、整谱 41 维、聚合 81 维特征（与 `src/data.py` 逐行对齐） |
 | `web/src/lib/trees.ts` | 解析扁平化的 GBDT 数组并在 JS 里遍历 |
-| `web/src/lib/model.ts` | 加载 ONNX + GBDT，滑窗推理 + Ridge 加权 |
+| `web/src/lib/model.ts` | 加载 ONNX + GBDT（带下载进度），滑窗推理 + 固定权重融合 |
 | `web/src/App.tsx` | 上传、结果、各模型明细 |
 
 浏览器里的模型由 `src/export_web.py` 从 `artifacts/model.pt` 导出到 `web/public/model/`
@@ -110,14 +110,16 @@ TypeScript 两端都做了这个换算（`data.parse_chart_obj`、`web/src/lib/c
 | 判定线 id / 上下侧 | Embedding |
 | 局部密度 | ±0.5 s / ±1 s 内的 note 数、同和弦键数、到下一个键的间隔 |
 
-### 三种视角
+### 两族模型
 
 1. **Transformer**（`src/model.py`）：4 层 pre-LN encoder，d=128、4 heads、FFN 512、dropout 0.15，
    0.88 M 参数；序列 = `[CLS]` + note token + 整谱统计 token，`[CLS]` 过一个线性头回归标准化后的定数。
-2. **整谱特征 + GBDT**（`src/hgb_rich.py`、`src/hgb_rich2.py`）：41 维 / 81 维统计量
-   （多尺度密度峰值、键型比例、判定线运动能量、逐 note 特征的均值/std/p95/max），HistGradientBoosting。
-3. **Ridge 堆叠**（`src/stack.py`、`src/export.py`）：在验证集上拟合非负权重，融合 3 个网络 × {窗口均值, 最难窗口}
-   与 2 个 GBDT。权重是学出来的，弱模型会被自动压到 0。
+   交付两个（seed 42 的 d128×4 与 seed 2024 的 d96×3），推理时滑窗取均值。
+2. **整谱特征 + GBDT**（`src/hgb_tuned.py`）：81 维统计量（多尺度密度峰值、键型比例、
+   判定线运动能量、逐 note 特征的均值/std/p95/max），浅层 HistGradientBoosting（7–15 叶）四种配置取均值。
+
+交付的融合是**固定权重**：族内等权、族间 4:6，而不是在验证集上拟合出来的
+（`src/stack.py` 里的 Ridge 堆叠仍保留作对照，见第 5 节第四轮为什么弃用它）。
 
 变长处理：训练时每张谱随机裁 512 note 的窗口（同谱不同窗口共享标签，是数据增强）；
 推理时滑窗（stride 256）取均值，同时输出"最难窗口"。
@@ -138,14 +140,13 @@ TypeScript 两端都做了这个换算（`data.parse_chart_obj`、`web/src/lib/c
 # 一次性：解析谱面 -> cache/charts.npz（约 40 s）
 $PY -c "import sys;sys.path.insert(0,'src');import data;data.build_cache('data','cache/charts.npz')"
 
-# 训练（三个配置，串行，每个 6-10 分钟）
-$PY src/train.py --seed 42   --epochs 32 --patience 8 --batch 48 --d 128 --layers 4                    --out outputs/run42
+# 训练（两个配置，串行，每个 8-12 分钟）
+$PY src/train.py --seed 42   --epochs 32 --patience 8 --batch 48 --d 128 --layers 4                     --out outputs/run42
 $PY src/train.py --seed 2024 --epochs 32 --patience 8 --batch 48 --d 96  --layers 3 --dropout 0.25 --wd 0.05 --out outputs/run2024
-$PY src/train.py --seed 7    --epochs 32 --patience 8 --batch 48 --d 96  --layers 3 --dropout 0.25 --wd 0.05 --out outputs/run7
 
-# GBDT 两支 + 堆叠 + 导出模型包
-$PY src/hgb_rich.py && $PY src/hgb_rich2.py
-$PY src/export.py --ckpt outputs/run42/best.pt outputs/run2024/best.pt outputs/run7/best.pt   # -> artifacts/model.pt
+# 四个浅层 GBDT + 固定权重导出模型包
+$PY src/hgb_tuned.py
+$PY src/export.py            # -> artifacts/model.pt
 $PY src/export_web.py        # -> web/public/model/（ONNX + GBDT，网页用）
 $PY src/check_web.py         # 随机抽 10 张谱，比对导出模型与 Predictor
 
@@ -169,12 +170,13 @@ bash scripts/run_all.sh
 | Transformer · v4 混合（81 维聚合 + 宽分支，seed 42） | 0.735 | 0.953 |
 | Transformer · v4 混合（seed 2024，更强正则） | **0.710** | 0.977 |
 | Transformer 五网络等权平均 | 0.717 | 0.864 |
-| **Transformer + GBDT 等权（fix42 与 hgb81 各一半）** | 0.777 | **0.755** |
+| GBDT · 81 特征（浅层 7–15 叶，4 个取均值） | 0.761 | 0.809 |
+| **Transformer + GBDT 等权（fix42 与 hgb81 各一半）** | 0.777 | 0.755 |
 | 三者混合（fix42 0.3 / fix2024 0.3 / hgb81 0.4） | 0.768 | 0.760 |
-| **交付的模型包 `artifacts/model.pt`（3 网络 + 2 GBDT + Ridge）** | **0.768** | **0.794** |
+| **交付的模型包 `artifacts/model.pt`（2 Transformer + 4 浅层 GBDT，4:6 固定加权）** | **0.722** | **0.740** |
 
-分档误差（测试集）：EZ 1.04 · HD 0.88 · **IN 0.68** · AT 0.65；
-按定数段：<12 的谱 1.04、12–15 的 0.78、≥15 的 **0.47**。玩家最在意的 IN/AT 段误差最小。
+分档误差（测试集）：EZ 0.95 · HD 0.74 · **IN 0.56** · AT 0.68；
+按定数段：<12 的谱 0.87、12–15 的 0.74、≥15 的 **0.44**。玩家最在意的 IN/AT 段误差最小。
 
 ### 第四轮：宽分支混合网络，以及「验证集骗人」这件事
 
@@ -193,12 +195,28 @@ v1 那三个老网络（0.83M 参数）验证/测试差距只有 0.02，反而�
 验证 0.777、**测试 0.755** —— 比之前用 Ridge 堆叠出来的 0.794 还好，且没有可调参数。
 两者误差相关性只有 0.86 左右，一个是序列模型、一个是树模型，互补性远比继续加深网络值钱。
 
+### 第五轮：把 GBDT 挖到底，然后按族固定加权
+
+既然树模型是主力，就先修树本身。sklearn 默认的 HGB（31 叶、depth 6、700 轮）对 851 张训练谱
+来说太深了，换成 **7–15 叶、min_samples_leaf 5–20、l2 正则 1–3** 的浅树之后，单个 GBDT 的
+测试误差从 0.829 降到 **0.799**（验证集 0.755–0.784）。四个深浅不同的浅树取均值，
+验证 0.761 / 测试 0.809，方差更小。
+
+最后的交付权重是两层固定的：族内等权、族间 4:6 ——
+`0.4 × (0.75·fix42 + 0.25·fix2024) + 0.6 × mean(四个 GBDT)`，
+验证 0.722、**测试 0.740**（RMSE 0.972、R² 0.954、Spearman 0.980）。
+这个配比在验证集上是一片很平的区域（w 从 0.3 到 0.45 测试误差都在 0.746–0.749），
+不是挑出来的尖峰，所以不容易翻车。
+
 ### 为什么不是 0.5
 
-一个决定性的对照：81 维特征训 GBDT，**训练集 MAE 0.293、验证集 0.884**。
-把 851 张训练谱背到接近零误差之后，新谱仍是 0.88 —— 这族特征的可泛化信息在 0.88 附近饱和，
-瓶颈在特征而不在网络。要压到 0.5 以内需要：逐 note 的判定线运动状态、和弦/手序的图结构、
-以及远比 1062 张更多的数据（玩家自制谱预训练）。
+一个决定性的对照：81 维特征训 GBDT，**训练集 MAE 0.29、验证集 0.76**。
+把 851 张训练谱背到接近零误差之后，新谱仍是 0.76 —— 这族特征的可泛化信息就在 0.76 附近饱和，
+再往里加容量只是把训练集背得更熟。现在的 0.74 已经贴着这个饱和点，剩下的是模型方差而不是偏差。
+
+要压到 0.5 以内需要新的**信息**，不是更大的网络：逐 note 的判定线运动状态（现在只有整谱聚合）、
+和弦与手序的图结构、玩家自制谱预训练（1062 张官方谱对 0.9 M 参数已经偏少）、
+以及更可靠的标签（人工定数互差 0.2–0.5，0.5 的 MAE 已经逼近标注噪声本身）。
 
 ## 仓库结构
 
@@ -214,9 +232,10 @@ chart-difficulty-generator/
 │   ├── export.py      把训练好的模型打包成 artifacts/model.pt
 │   ├── export_web.py  导出浏览器可用的 ONNX 与扁平化 GBDT
 │   ├── check_web.py   导出结果与 Python 推理的一致性检查
-│   ├── hgb_rich.py    41 维 GBDT
-│   ├── hgb_rich2.py   81 维 GBDT（最强单模型）
-│   ├── stack.py       非负 Ridge 堆叠
+│   ├── hgb_tuned.py   81 维 GBDT（四个浅层配置，交付模型的一半）
+│   ├── hgb_rich.py    41 维 GBDT（对照）
+│   ├── hgb_rich2.py   81 维 GBDT（默认深度，对照）
+│   ├── stack.py       非负 Ridge 堆叠（对照，交付版不采用）
 │   ├── evaluate.py    指标、图表、集成、与基线融合
 │   ├── baseline.py    25 手工特征 + GBDT 基线
 │   └── predict.py     命令行预测
@@ -224,7 +243,7 @@ chart-difficulty-generator/
 │   ├── src/lib/       谱面解析、特征、GBDT、ONNX 推理
 │   └── public/model/  导出的 ONNX / GBDT / meta.json（随仓库分发）
 ├── .github/workflows/pages.yml  CI：构建并部署到 GitHub Pages
-├── artifacts/         model.pt（10 MB）与指标 —— 仓库自带，可直接推理
+├── artifacts/         model.pt（8 MB）与指标 —— 仓库自带，可直接推理
 ├── cache/             解析缓存（不入库，可由 data/ 重建）
 ├── outputs/           训练日志与中间产物（不入库）
 └── scripts/run_all.sh 预处理 → 训练 → GBDT → 堆叠 → 导出

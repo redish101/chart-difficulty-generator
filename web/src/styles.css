@@ -99,6 +99,22 @@ p { margin: 0 0 12px; }
 
 .dropzone-title { font-weight: 600; }
 
+.progress {
+  width: min(360px, 80%);
+  height: 6px;
+  margin: 14px auto 8px;
+  background: #eaeef2;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  background: var(--fg);
+  border-radius: 999px;
+  transition: width 0.15s linear;
+}
+
 .alert {
   margin: 16px 0;
   border: 1px solid #ffcecb;
