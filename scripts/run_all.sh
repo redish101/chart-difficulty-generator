@@ -29,7 +29,9 @@ echo "== 4/5 stack + export artifacts/model.pt =="
 "$PY" src/export.py \
   --ckpt outputs/run42/best.pt outputs/run2024/best.pt outputs/run7/best.pt
 
-echo "== 5/5 evaluate on the held-out test split =="
+echo "== 5/5 export the browser bundle (ONNX + flat GBDT) and evaluate =="
+"$PY" src/export_web.py
+"$PY" src/check_web.py
 "$PY" src/evaluate.py --out outputs \
   --ckpt outputs/run42/best.pt outputs/run2024/best.pt outputs/run7/best.pt
 

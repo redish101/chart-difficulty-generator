@@ -1,7 +1,9 @@
 # Phigros 定数预测 / Chart Difficulty Regression
 
 用一个 Transformer（PyTorch）从谱面的 note 序列直接回归 Phigros 的**定数**（official difficulty，
-0.5–18.0）。仓库里包含完整的训练/评估代码、一个可以直接跑的本地网页，以及训练好的模型。
+0.5–18.0）。仓库里包含完整的训练/评估代码、训练好的模型，以及一个**纯静态**的网页：
+前端是 TypeScript + React，模型导出成 ONNX 和扁平化的 GBDT，推理完全在浏览器里跑，
+推到 GitHub Pages 就能用，不需要任何后端。
 
 | 指标（测试集 111 张谱，按歌曲划分） | 值 |
 |---|---|
@@ -19,8 +21,10 @@
 cd chart-difficulty-generator
 PY=~/miniforge3/envs/ml/bin/python
 
-# 1. 网页：上传谱面 -> 预测定数   （模型已包含在 artifacts/，前端已构建在 web/dist/）
-$PY server/app.py            # 打开 http://127.0.0.1:8000
+# 1. 网页：上传谱面 -> 预测定数（纯前端，第一次打开会下载约 24 MB 的模型与 wasm）
+cd web && npm ci && npm run build && npx vite preview   # 打开 http://localhost:4173
+# 或者把 web/dist 丢给任意静态服务器：
+#   python3 -m http.server 8000 --directory web/dist
 
 # 2. 命令行预测单张谱面
 $PY src/predict.py --chart data/Phigros_Resource-chart/996.李化禹.0/IN.json
@@ -30,28 +34,39 @@ $PY src/predict.py --chart data/Phigros_Resource-chart/996.李化禹.0/IN.json
 
 ```
 14.97   (真实定数 14.7)
-notes 996 · 10.7 s · 140 BPM · 93.5 nps · 4 windows
+notes 996 · 10.7 s · 140 BPM · 93.5 nps · 3 windows
 ```
 
 ### 网页界面
 
-`server/app.py` 是纯标准库的 HTTP 服务（不引入 Flask/FastAPI），同时提供 API 和静态页面：
-
-| 路径 | 说明 |
-|---|---|
-| `GET /` | 网页（React 构建产物 `web/dist`） |
-| `POST /api/predict` | 请求体是谱面 JSON，返回定数与各模型明细 |
-| `GET /api/health` | 模型指标 |
-
 ![网页界面](docs/screenshot.png)
 
 页面是 GitHub Pages 默认主题那种朴素排版：白底、居中标题、细灰分隔线，内容按 README 样式排。
-拖入 `judgeLineList` 格式的谱面 JSON，约 150 ms 返回结果（CPU 推理）。
-重新构建前端：
+拖入 `judgeLineList` 格式的谱面 JSON，浏览器里算完直接出结果，**文件不会被上传到任何地方**，
+第一次打开需要下载 14.8 MB 的 onnxruntime wasm 和 9 MB 的模型，之后走 HTTP 缓存。
 
-```bash
-cd web && npm install && npm run build   # 产物写到 web/dist，被 server/app.py 直接托管
-```
+前端是 TypeScript（`strict`，`npm run build` 里先跑 `tsc --noEmit` 再 `vite build`）：
+
+| 文件 | 作用 |
+|---|---|
+| `web/src/lib/chart.ts` | 解析谱面 JSON，得到 note 序列与整谱元信息 |
+| `web/src/lib/features.ts` | 逐 note 10 维、整谱 41 维、聚合 81 维特征（与 `src/data.py` 逐行对齐） |
+| `web/src/lib/trees.ts` | 解析扁平化的 GBDT 数组并在 JS 里遍历 |
+| `web/src/lib/model.ts` | 加载 ONNX + GBDT，滑窗推理 + Ridge 加权 |
+| `web/src/App.tsx` | 上传、结果、各模型明细 |
+
+浏览器里的模型由 `src/export_web.py` 从 `artifacts/model.pt` 导出到 `web/public/model/`
+（3 个 Transformer → ONNX，2 个 GBDT → 扁平二进制，外加 `meta.json`）。
+`src/check_web.py` 用 onnxruntime + Python 版树遍历复现同一条管线，逐谱对比误差在 0.01 定数量级
+（1062 张谱平均差 0.013、p95 0.062）。
+
+### 部署到 GitHub Pages
+
+`.github/workflows/pages.yml`：push 到 `main` 时 `npm ci` → `tsc --noEmit` → `vite build`，
+再 `upload-pages-artifact` + `deploy-pages`。首次使用请在仓库 **Settings → Pages** 把
+Source 设成 **GitHub Actions**，之后每次 push 自动更新。
+
+Vite 的 `base` 是 `./`，所以项目页 `https://<user>.github.io/<repo>/` 和自定义域名都能直接用。
 
 ## 数据
 
@@ -115,10 +130,12 @@ $PY -c "import sys;sys.path.insert(0,'src');import data;data.build_cache('data',
 # 训练（单轮约 10 分钟）
 $PY src/train.py --seed 42 --epochs 32 --patience 8 --batch 48 --d 128 --layers 4 --out outputs/v3
 
-# GBDT 两支 + 堆叠 + 导出可服务的模型包
+# GBDT 两支 + 堆叠 + 导出模型包
 $PY src/hgb_rich.py && $PY src/hgb_rich2.py
 $PY src/stack.py --ckpt outputs/v3/best.pt outputs/v2a/best.pt --extra outputs/hgb_rich/preds.npz
-$PY src/export.py            # -> artifacts/model.pt
+$PY src/export.py            # -> artifacts/model.pt（CLI）
+$PY src/export_web.py        # -> web/public/model/（ONNX + GBDT，网页用）
+$PY src/check_web.py         # 随机抽 10 张谱，比对导出模型与 Predictor
 
 # 或一条命令
 bash scripts/run_all.sh
@@ -162,14 +179,18 @@ chart-difficulty-generator/
 │   ├── inference.py   滑窗推理（均值 / 最难窗口）
 │   ├── predictor.py   单谱端到端推理（加载 model.pt，供 CLI 与网页共用）
 │   ├── export.py      把训练好的模型打包成 artifacts/model.pt
+│   ├── export_web.py  导出浏览器可用的 ONNX 与扁平化 GBDT
+│   ├── check_web.py   导出结果与 Python 推理的一致性检查
 │   ├── hgb_rich.py    41 维 GBDT
 │   ├── hgb_rich2.py   81 维 GBDT（最强单模型）
 │   ├── stack.py       非负 Ridge 堆叠
 │   ├── evaluate.py    指标、图表、集成、与基线融合
 │   ├── baseline.py    25 手工特征 + GBDT 基线
 │   └── predict.py     命令行预测
-├── server/app.py      本地网页 + JSON API（标准库，无额外依赖）
-├── web/               React 前端（Vite），构建产物在 web/dist
+├── web/               TypeScript + React 前端（Vite），纯静态、浏览器内推理
+│   ├── src/lib/       谱面解析、特征、GBDT、ONNX 推理
+│   └── public/model/  导出的 ONNX / GBDT / meta.json（随仓库分发）
+├── .github/workflows/pages.yml  CI：构建并部署到 GitHub Pages
 ├── artifacts/         model.pt（10 MB）与指标 —— 仓库自带，可直接推理
 ├── cache/             解析缓存（不入库，可由 data/ 重建）
 ├── outputs/           训练日志与中间产物（不入库）
@@ -178,6 +199,7 @@ chart-difficulty-generator/
 
 ## 说明
 
-- `data/`、`cache/`、`outputs/`、`vendor/`、`web/node_modules/` 都在 `.gitignore` 里，**训练数据不入库**。
+- `data/`、`cache/`、`outputs/`、`vendor/`、`web/node_modules/`、`web/dist/` 都在 `.gitignore` 里，
+  **训练数据不入库**（2.6 GB），`web/dist` 由 CI 构建。
 - 定数是人工评定的，同一谱不同谱师可能相差 0.2–0.5，0.82 的 MAE 已接近这层噪声。
 - 本项目仅用于研究，最终定数以官方为准。

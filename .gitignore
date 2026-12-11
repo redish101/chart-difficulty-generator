@@ -16,4 +16,6 @@ node_modules/
 .DS_Store
 *.log
 
-# web/dist IS committed so "python server/app.py" works without a JS toolchain
+# built by CI (and by "npm run build" locally); the sources and the model
+# artifacts under web/public/model are what we version
+web/dist

@@ -2,7 +2,7 @@
 
 The bundle is self-contained: three transformer checkpoints (with their target and
 global-feature normalisation), the two gradient-boosted models, and the ridge stack
-weights fitted on the validation split. src/predictor.py and server/app.py load only
+weights fitted on the validation split. src/predictor.py loads only
 this file.
 """
 
