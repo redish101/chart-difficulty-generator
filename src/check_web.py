@@ -110,8 +110,9 @@ def main():
         notes = cache["notes"][cache["offsets"][i] : cache["offsets"][i + 1]]
         m = cache["meta"][i]
         cont = D.chart_cont(notes, float(m[3]))
-        glob = D.chart_global(notes, m)
-        agg = D.chart_aggregate(notes, m)
+        tier = int(cache["diff"][i])
+        glob = D.chart_global(notes, m, tier)
+        agg = D.chart_aggregate(notes, m, tier)
         feats = []
         for e in meta["nets"]:
             mean, mx = run_net(sess[e["tag"]], e, notes, cont, glob, meta)
@@ -122,7 +123,7 @@ def main():
         pred = float(np.dot(feats, np.asarray(meta["weights"])) + meta["intercept"])
         with open(os.path.join(ROOT, "data", "Phigros_Resource-chart", nm + ".json"), encoding="utf-8") as f:
             chart = json.load(f)
-        ref = torch_pred.predict(chart)["difficulty"]
+        ref = torch_pred.predict(chart, tier=tier)["difficulty"]
         worst = max(worst, abs(pred - ref))
         print(f"{nm:45s} web {pred:6.2f}  torch {ref:6.2f}  d {pred - ref:+.3f}")
     print(f"max abs diff {worst:.3f}")

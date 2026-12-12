@@ -211,12 +211,12 @@ export class Predictor {
     return this.meta.metrics;
   }
 
-  async predict(chart: RawChart): Promise<Prediction> {
+  async predict(chart: RawChart, tier?: string | null): Promise<Prediction> {
     const { notes, meta: cm } = parseChart(chart);
     if (notes.n < 8) throw new Error("谱面音符不足 8 个，无法预测");
     const duration = cm[3];
     const cont = chartCont(notes, duration);
-    const glob = chartGlobal(notes, cm);
+    const glob = chartGlobal(notes, cm, tier);
 
     const feats: number[] = [];
     const models: Record<string, ModelDetail> = {};
@@ -240,7 +240,7 @@ export class Predictor {
 
     for (let i = 0; i < this.meta.gbdts.length; i += 1) {
       const g = this.meta.gbdts[i];
-      const x = g.kind === "glob41" ? glob : chartAggregate(notes, cm);
+      const x = g.kind === "glob41" ? glob : chartAggregate(notes, cm, tier);
       const value = this.gbdts[i].predict(x);
       feats.push(value);
       models[g.tag] = { prediction: Number(value.toFixed(3)) };

@@ -46,8 +46,9 @@ class ChartWindows(Dataset):
             meta = cache["meta"][c]
             dur = float(meta[3])
             self.cont.append(D.chart_cont(n, dur))
-            self.glob.append(D.chart_global(n, meta))
-            self.agg.append(D.chart_aggregate(n, meta))
+            tier = int(cache["diff"][c]) if "diff" in cache else -1
+            self.glob.append(D.chart_global(n, meta, tier))
+            self.agg.append(D.chart_aggregate(n, meta, tier))
         self.glob = np.stack(self.glob)
         self.agg = np.stack(self.agg)
 

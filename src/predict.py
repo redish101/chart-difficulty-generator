@@ -14,6 +14,7 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 
+import data as D  # noqa: E402
 from predictor import Predictor  # noqa: E402
 
 
@@ -22,16 +23,26 @@ def main() -> None:
     ap.add_argument("--chart", required=True, help="chart JSON with judgeLineList")
     ap.add_argument("--device", default="cpu", help="cpu or mps")
     ap.add_argument("--json", action="store_true", help="print the raw result as JSON")
+    ap.add_argument(
+        "--tier",
+        default="auto",
+        choices=["auto", "EZ", "HD", "IN", "AT", "unknown"],
+        help="difficulty tier; auto reads it from the file name",
+    )
     args = ap.parse_args()
 
     with open(args.chart, encoding="utf-8") as f:
         chart = json.load(f)
-    result = Predictor(device=args.device).predict(chart)
+    tier = args.tier
+    if tier == "auto":
+        stem = os.path.splitext(os.path.basename(args.chart))[0]
+        tier = stem.upper() if D.tier_index(stem.upper()) >= 0 else "unknown"
+    result = Predictor(device=args.device).predict(chart, tier=tier)
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
-    print(f"{result['difficulty']:.2f}  ({os.path.basename(args.chart)})")
+    print(f"{result['difficulty']:.2f}  ({os.path.basename(args.chart)}, tier {result['tier']})")
     print(
         f"notes {result['notes']} · {result['duration']:.1f} s · "
         f"{result['bpm']:.0f} BPM · {result['nps']:.1f} nps · "

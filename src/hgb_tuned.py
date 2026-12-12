@@ -1,4 +1,7 @@
-"""Four shallow HistGradientBoosting models on the 81-dim aggregates.
+"""Four shallow HistGradientBoosting models on the 86-dim aggregates.
+
+The last five dims are the one-hot chart tier (EZ/HD/IN/AT/unknown); the 81
+numeric dims are unchanged from the previous round.
 
 The single biggest accuracy win of the last round: sklearn's default HGB
 (31 leaves, 700 iters, depth 6) is too deep for 851 training charts. Shallow
@@ -34,7 +37,10 @@ def main():
     tr, va, te = sp["train"], sp["val"], sp["test"]
     y = cache["y"].astype(np.float64)
     notes, off, meta = cache["notes"], cache["offsets"], cache["meta"]
-    X = np.stack([D.chart_aggregate(notes[off[i]:off[i + 1]], meta[i]) for i in range(len(y))]).astype(np.float32)
+    tier = cache["diff"].astype(int)
+    X = np.stack([
+        D.chart_aggregate(notes[off[i]:off[i + 1]], meta[i], int(tier[i])) for i in range(len(y))
+    ]).astype(np.float32)
 
     os.makedirs(args.out, exist_ok=True)
     models, PV, PT = [], [], []

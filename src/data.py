@@ -359,7 +359,34 @@ def chart_cont(notes: np.ndarray, duration: float) -> np.ndarray:
     ).astype(np.float32)
 
 
-def chart_global(notes: np.ndarray, meta: np.ndarray) -> np.ndarray:
+TIERS = ("EZ", "HD", "IN", "AT")
+
+
+def tier_index(tier) -> int:
+    """Map a tier name ("IN") or index (2) to 0..3, or -1 when unknown."""
+    if isinstance(tier, str):
+        name = tier.upper()
+        return TIERS.index(name) if name in TIERS else -1
+    try:
+        k = int(tier)
+    except (TypeError, ValueError):
+        return -1
+    return k if 0 <= k < 4 else -1
+
+
+def tier_onehot(tier) -> np.ndarray:
+    """One-hot over (EZ, HD, IN, AT, unknown).
+
+    The chart file itself is named after its difficulty tier, so the tier is
+    available at prediction time; it turns a 0.5-18.0 regression into four much
+    narrower ones (EZ tops out near 10, AT starts near 13).
+    """
+    v = np.zeros(5, dtype=np.float32)
+    v[tier_index(tier) if tier_index(tier) >= 0 else 4] = 1.0
+    return v
+
+
+def chart_global(notes: np.ndarray, meta: np.ndarray, tier=None) -> np.ndarray:
     """Chart-level summary vector (N_GLOBAL,), raw (not standardised).
 
     Deliberately includes the strong hand-crafted statistics (multi-scale peak
@@ -371,7 +398,7 @@ def chart_global(notes: np.ndarray, meta: np.ndarray) -> np.ndarray:
     n = len(notes)
     duration = max(duration, 1e-3)
     if n == 0:
-        return np.zeros(N_GLOBAL, dtype=np.float32)
+        return np.concatenate([np.zeros(N_GLOBAL - 5, dtype=np.float32), tier_onehot(tier)])
     types, x, hold, t = notes[:, 1], notes[:, 2], notes[:, 3] / 1000.0, notes[:, 0] / 1000.0
 
     def ratio(code: int) -> float:
@@ -431,7 +458,7 @@ def chart_global(notes: np.ndarray, meta: np.ndarray) -> np.ndarray:
         hand,
     ]
 
-    return np.array(
+    base = np.array(
         [
             np.log1p(n),
             duration,
@@ -462,20 +489,21 @@ def chart_global(notes: np.ndarray, meta: np.ndarray) -> np.ndarray:
         ],
         dtype=np.float32,
     )
+    return np.concatenate([base, tier_onehot(tier)])
 
 
-N_GLOBAL = 27 + 7 + 7  # base + judge-line motion + key patterns
+N_GLOBAL = 27 + 7 + 7 + 5  # base + judge-line motion + key patterns + tier one-hot
 
 
-def chart_aggregate(notes: np.ndarray, meta: np.ndarray) -> np.ndarray:
-    """N_GLOBAL global features + mean/std/p95/max of every per-note feature (81 dims).
+def chart_aggregate(notes: np.ndarray, meta: np.ndarray, tier=None) -> np.ndarray:
+    """N_GLOBAL global features + mean/std/p95/max of every per-note feature (85 dims).
 
     This is the best single model's input (HGB, test MAE 0.880): distributions of the
     per-note features carry information that their global averages lose.
     """
     cont = chart_cont(notes, float(meta[3]))
     agg = np.concatenate([cont.mean(0), cont.std(0), np.percentile(cont, 95, axis=0), cont.max(0)])
-    return np.concatenate([chart_global(notes, meta), agg]).astype(np.float32)
+    return np.concatenate([chart_global(notes, meta, tier), agg]).astype(np.float32)
 
 
 def window_starts(length: int, window: int, stride: int, random_shift: bool, rng=None):

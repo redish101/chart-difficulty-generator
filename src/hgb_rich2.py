@@ -18,7 +18,10 @@ import data as D  # noqa: E402
 
 def build(cache):
     notes, off, meta, y = cache["notes"], cache["offsets"], cache["meta"], cache["y"]
-    X = np.stack([D.chart_aggregate(notes[off[i]:off[i + 1]], meta[i]) for i in range(len(y))])
+    tier = cache["diff"].astype(int)
+    X = np.stack([
+        D.chart_aggregate(notes[off[i]:off[i + 1]], meta[i], int(tier[i])) for i in range(len(y))
+    ])
     return X.astype(np.float32), y.astype(np.float64)
 
 

@@ -22,15 +22,25 @@ ROOT = os.path.dirname(_HERE)
 DEFAULT_BUNDLE = os.path.join(ROOT, "artifacts", "model.pt")
 
 
-def chart_cache(notes: np.ndarray, meta: np.ndarray) -> dict:
+def chart_cache(notes: np.ndarray, meta: np.ndarray, tier: int = -1) -> dict:
     """Minimal single-chart cache, so the training-time windowing code can be reused."""
     return {
         "notes": notes,
         "offsets": np.array([0, len(notes)], dtype=np.int64),
         "meta": meta[None, :].astype(np.float32),
         "y": np.zeros(1, dtype=np.float32),
-        "diff": np.array(["?"]),
+        "diff": np.array([D.tier_index(tier)]),
     }
+
+
+def _n_windows(length: int, window: int, stride: int) -> int:
+    """Same sliding-window count as ChartWindows (the last window is pinned to the tail)."""
+    if length <= window:
+        return 1
+    starts = list(range(0, length - window + 1, stride))
+    if starts[-1] != length - window:
+        starts.append(length - window)
+    return len(starts)
 
 
 class Predictor:
@@ -47,11 +57,11 @@ class Predictor:
         self.nets = [(e, e["net"].to(self.device).eval()) for e in bundle["nets"]]
 
     @torch.no_grad()
-    def predict(self, chart: dict, detail: bool = True) -> dict:
+    def predict(self, chart: dict, detail: bool = True, tier=None) -> dict:
         notes, meta = D.parse_chart_obj(chart)
         if len(notes) < 8:
             raise ValueError("chart has fewer than 8 notes")
-        cache = chart_cache(notes, meta)
+        cache = chart_cache(notes, meta, tier)
         idx = np.array([0])
         feats, per_model = [], {}
         for entry, net in self.nets:
@@ -65,7 +75,8 @@ class Predictor:
             per_model[entry["tag"]] = {"window_mean": round(mean, 3),
                                        "hardest_window": round(hardest, 3)}
         for hgb in self.bundle["hgbs"]:
-            x = D.chart_global(notes, meta) if hgb["kind"] == "glob41" else D.chart_aggregate(notes, meta)
+            x = (D.chart_global(notes, meta, tier) if hgb["kind"] == "glob41"
+                 else D.chart_aggregate(notes, meta, tier))
             value = float(hgb["model"].predict(x[None, :])[0])
             feats.append(value)
             per_model[hgb["tag"]] = {"prediction": round(value, 3)}
@@ -80,7 +91,8 @@ class Predictor:
             "duration": round(duration, 1),
             "bpm": float(meta[0]),
             "nps": round(len(notes) / duration, 1) if duration > 0 else 0.0,
-            "windows": int(-(-len(notes) // self.stride)),
+            "windows": _n_windows(len(notes), self.window, self.stride),
+            "tier": "unknown" if D.tier_index(tier) < 0 else D.TIERS[D.tier_index(tier)],
         }
         if detail:
             result["models"] = per_model

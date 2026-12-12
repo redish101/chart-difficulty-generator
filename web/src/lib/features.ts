@@ -3,7 +3,7 @@
 import type { Notes } from "./chart";
 
 export const N_CONT = 10;
-export const N_GLOBAL = 41;
+export const N_GLOBAL = 46;
 
 /** first index with a[i] > v (numpy searchsorted side="right") */
 function upperBound(a: number[], v: number): number {
@@ -102,8 +102,8 @@ export function chartCont(notes: Notes, duration: number): Float32Array {
   return out;
 }
 
-/** 41 chart-level features. */
-export function chartGlobal(notes: Notes, meta: number[]): number[] {
+/** 41 chart-level features (the tier one-hot is appended separately). */
+export function chartGlobalBase(notes: Notes, meta: number[]): number[] {
   const n = notes.n;
   const duration = Math.max(meta[3], 1e-3);
   if (n === 0) return new Array(N_GLOBAL).fill(0);
@@ -232,9 +232,29 @@ export function chartGlobal(notes: Notes, meta: number[]): number[] {
   ];
 }
 
-/** 41 global + 40 distribution features = 81. */
-export function chartAggregate(notes: Notes, meta: number[]): number[] {
-  const g = chartGlobal(notes, meta);
+const TIERS = ["EZ", "HD", "IN", "AT"] as const;
+export type Tier = (typeof TIERS)[number] | "unknown";
+
+/**
+ * One-hot over (EZ, HD, IN, AT, unknown). The chart file is named after its
+ * tier, so it is available at prediction time and splits one 0.5-18.0
+ * regression into four much narrower ones.
+ */
+export function tierOnehot(tier?: string | null): number[] {
+  const out = [0, 0, 0, 0, 0];
+  const i = tier ? TIERS.indexOf(tier.toUpperCase() as (typeof TIERS)[number]) : -1;
+  out[i < 0 ? 4 : i] = 1;
+  return out;
+}
+
+/** 46 chart-level features (41 + tier one-hot). */
+export function chartGlobal(notes: Notes, meta: number[], tier?: string | null): number[] {
+  return [...chartGlobalBase(notes, meta), ...tierOnehot(tier)];
+}
+
+/** 46 global + 40 distribution features = 86. */
+export function chartAggregate(notes: Notes, meta: number[], tier?: string | null): number[] {
+  const g = chartGlobal(notes, meta, tier);
   const cont = chartCont(notes, meta[3]);
   const n = notes.n;
   const agg: number[] = [];

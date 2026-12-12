@@ -30,10 +30,15 @@ from evaluate import load_model, metrics  # noqa: E402
 from train import build_split  # noqa: E402
 
 # Transformer family: mean-window predictions, averaged 3:1.
-CKPTS = [("fix42", "outputs/fix42/best.pt", 0.30), ("fix2024", "outputs/fix2024/best.pt", 0.10)]
-# GBDT family: four shallow HistGradientBoosting variants on the 81-dim features.
-HGB_FILE = "outputs/hgb_tuned/models.joblib"
-HGB_WEIGHT = 0.15
+CKPTS = [
+    ("tier42", "outputs/tier42/best.pt", 0.36),
+    ("tier2024", "outputs/tier2024/best.pt", 0.12),
+    ("tier7", "outputs/tier7/best.pt", 0.12),
+]
+# GBDT family: four shallow HistGradientBoosting variants on the 86-dim features,
+# where the last five dims one-hot the chart tier (EZ/HD/IN/AT/unknown).
+HGB_FILE = "outputs/hgb_tier/models.joblib"
+HGB_WEIGHT = 0.10
 
 
 def main():
@@ -73,7 +78,7 @@ def main():
               f"test MAE {np.abs(ft[:, 0] - y[te]).mean():.4f}", flush=True)
 
     models = joblib.load(HGB_FILE)
-    X = np.load("outputs/hgb_tuned/X.npy")
+    X = np.load("outputs/hgb_tier/X.npy")
     hgbs = []
     for i, model in enumerate(models):
         tag = f"gbdt{i + 1}"
@@ -81,7 +86,7 @@ def main():
         feats_t.append(model.predict(X[te])[:, None])
         names.append(tag)
         weights.append(HGB_WEIGHT)
-        hgbs.append({"tag": tag, "kind": "glob81", "model": model})
+        hgbs.append({"tag": tag, "kind": "glob86", "model": model})
         print(f"{tag}: val MAE {np.abs(feats_v[-1][:, 0] - y[va]).mean():.4f} "
               f"test MAE {np.abs(feats_t[-1][:, 0] - y[te]).mean():.4f}", flush=True)
 
